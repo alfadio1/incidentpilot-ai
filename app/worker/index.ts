@@ -1,15 +1,336 @@
-export default {
-  async fetch(request: Request): Promise<Response> {
-    const { pathname } = new URL(request.url);
 
-    // A small endpoint to confirm that the backend is running.
-    if (request.method === "GET" && pathname === "/api/health") {
-      return Response.json({
+import {
+  checkoutIncident,
+  isEvidenceCategory,
+} from "./scenarios";
+
+import {
+  MAX_MESSAGE_LENGTH,
+  type WorkerEnv,
+} from "./ai";
+
+import { isDiagnosisSubmission } from "./evaluation";
+
+import { IncidentSession } from "./session";
+
+export { IncidentSession };
+
+const COOKIE_NAME = "incidentpilot_session";
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// Extract the anonymous session identifier.
+function sessionIdFromCookie(
+  request: Request,
+): string | null {
+  const cookie = (request.headers.get("Cookie") ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) =>
+      part.startsWith(`${COOKIE_NAME}=`),
+    );
+
+  const id = cookie?.slice(COOKIE_NAME.length + 1);
+
+  return id && UUID_PATTERN.test(id) ? id : null;
+}
+
+// Prevent caching of investigation responses.
+function json(data: unknown, status = 200): Response {
+  return Response.json(data, {
+    status,
+    headers: {
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+// Safely parse incoming JSON.
+async function readJson(
+  request: Request,
+): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch {
+    return null;
+  }
+}
+
+export default {
+  async fetch(
+    request: Request,
+    _env: WorkerEnv,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    const { IncidentSession: sessions } =
+      ctx.exports as unknown as {
+        IncidentSession:
+          DurableObjectNamespace<IncidentSession>;
+      };
+
+    // Health check.
+    if (
+      request.method === "GET" &&
+      pathname === "/api/health"
+    ) {
+      return json({
         status: "ok",
         service: "incidentpilot-ai",
       });
     }
 
-    return Response.json({ error: "Not found" }, { status: 404 });
+    // Return public scenario information only.
+    if (
+      request.method === "GET" &&
+      pathname === "/api/scenarios"
+    ) {
+      const {
+        id,
+        title,
+        alert,
+        description,
+      } = checkoutIncident;
+
+      return json({
+        scenarios: [
+          { id, title, alert, description },
+        ],
+      });
+    }
+
+    // Create or resume an investigation.
+    if (
+      request.method === "POST" &&
+      pathname === "/api/sessions"
+    ) {
+      const currentId = sessionIdFromCookie(request);
+
+      if (currentId) {
+        const existing = await sessions
+          .getByName(currentId)
+          .getProgress();
+
+        if (existing) {
+          return json({ progress: existing });
+        }
+      }
+
+      const sessionId = crypto.randomUUID();
+
+      const progress = await sessions
+        .getByName(sessionId)
+        .start();
+
+      const secure =
+        url.protocol === "https:" ? "; Secure" : "";
+
+      const cookie =
+        `${COOKIE_NAME}=${sessionId}; Path=/; HttpOnly; ` +
+        `SameSite=Strict; Max-Age=86400${secure}`;
+
+      return Response.json(
+        { progress },
+        {
+          status: 201,
+          headers: {
+            "Set-Cookie": cookie,
+            "Cache-Control": "no-store",
+          },
+        },
+      );
+    }
+
+    // Remaining session endpoints require a session cookie.
+    if (pathname.startsWith("/api/sessions/")) {
+      const sessionId = sessionIdFromCookie(request);
+
+      if (!sessionId) {
+        return json(
+          { error: "No active session" },
+          401,
+        );
+      }
+
+      const session = sessions.getByName(sessionId);
+
+      // Retrieve saved investigation progress.
+      if (
+        request.method === "GET" &&
+        pathname === "/api/sessions/current"
+      ) {
+        const progress = await session.getProgress();
+
+        if (!progress) {
+          return json(
+            { error: "Session not found" },
+            404,
+          );
+        }
+
+        return json({ progress });
+      }
+
+      // Inspect an evidence category.
+      if (
+        request.method === "POST" &&
+        pathname === "/api/sessions/evidence"
+      ) {
+        const body = await readJson(request);
+
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("category" in body) ||
+          !isEvidenceCategory(body.category)
+        ) {
+          return json(
+            {
+              error:
+                "Category must be metrics, logs, or changes",
+            },
+            400,
+          );
+        }
+
+        const result = await session.inspectEvidence(
+          body.category,
+        );
+
+        if (!result.ok) {
+          return json(
+            { error: result.error },
+            result.status,
+          );
+        }
+
+        return json({
+          category: result.category,
+          evidence: result.evidence,
+          progress: result.progress,
+        });
+      }
+
+      // Request the next hint.
+      if (
+        request.method === "POST" &&
+        pathname === "/api/sessions/hints"
+      ) {
+        const result = await session.requestHint();
+
+        if (!result.ok) {
+          return json(
+            { error: result.error },
+            result.status,
+          );
+        }
+
+        return json({
+          hint: result.hint,
+          hintsRemaining: result.hintsRemaining,
+          progress: result.progress,
+        });
+      }
+
+      // Send a message to the AI mentor.
+      if (
+        request.method === "POST" &&
+        pathname === "/api/sessions/messages"
+      ) {
+        const body = await readJson(request);
+
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("message" in body) ||
+          typeof body.message !== "string" ||
+          !body.message.trim() ||
+          body.message.length > MAX_MESSAGE_LENGTH
+        ) {
+          return json(
+            {
+              error:
+                "Message must contain 1 to 1000 characters",
+            },
+            400,
+          );
+        }
+
+        const result = await session.sendMessage(
+          body.message,
+        );
+
+        if (!result.ok) {
+          return json(
+            { error: result.error },
+            result.status,
+          );
+        }
+
+        return json({
+          reply: result.reply,
+          aiAttemptsRemaining:
+            result.aiAttemptsRemaining,
+          progress: result.progress,
+        });
+      }
+
+      // Submit a diagnosis for final AI evaluation.
+      if (
+        request.method === "POST" &&
+        pathname === "/api/sessions/diagnosis"
+      ) {
+        const body = await readJson(request);
+
+        if (!isDiagnosisSubmission(body)) {
+          return json(
+            {
+              error:
+                "Root cause and mitigation must each contain 1 to 2000 characters",
+            },
+            400,
+          );
+        }
+
+        const evaluation =
+          await session.submitDiagnosis(body);
+
+        if (!evaluation.ok) {
+          return json(
+            { error: evaluation.error },
+            evaluation.status,
+          );
+        }
+
+        return json({
+          result: evaluation.result,
+          progress: evaluation.progress,
+        });
+      }
+
+      // Retrieve the final evaluation.
+      if (
+        request.method === "GET" &&
+        pathname === "/api/sessions/results"
+      ) {
+        const evaluation = await session.getResult();
+
+        if (!evaluation.ok) {
+          return json(
+            { error: evaluation.error },
+            evaluation.status,
+          );
+        }
+
+        return json({
+          result: evaluation.result,
+        });
+      }
+    }
+
+    return json({ error: "Not found" }, 404);
   },
 };
