@@ -1,3 +1,6 @@
+export const MAX_AI_INTERACTIONS = 15;
+export const MAX_HINTS = 2;
+export const MAX_CHAT_LENGTH = 1000;
 
 export type EvidenceCategory =
   | "metrics"
@@ -9,13 +12,15 @@ export type InvestigationStatus =
   | "evaluating"
   | "completed";
 
-export const MAX_AI_INTERACTIONS = 15;
-export const MAX_HINTS = 2;
-export const MAX_CHAT_LENGTH = 1000;
+export type ScenarioDifficulty =
+  | "Intermediate"
+  | "Advanced";
 
 export interface Scenario {
   id: string;
   title: string;
+  category: string;
+  difficulty: ScenarioDifficulty;
   alert: string;
   description: string;
 }

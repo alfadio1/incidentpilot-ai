@@ -1,4 +1,3 @@
-
 import type {
   DiagnosisSubmission,
   DiagnosisResponse,
@@ -17,12 +16,13 @@ export class ApiError extends Error {
 
   constructor(message: string, status: number) {
     super(message);
+
     this.name = "ApiError";
     this.status = status;
   }
 }
 
-// Centralized same-origin API communication.
+// Centralized HTTP request and error handling.
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -46,7 +46,7 @@ async function request<T>(
     });
   } catch {
     throw new ApiError(
-      "Unable to connect to the server. Please try again.",
+      "Unable to connect to IncidentPilot AI.",
       0,
     );
   }
@@ -90,17 +90,22 @@ function post<T>(
   });
 }
 
+// Typed investigation API.
 export const incidentApi = {
   getScenarios() {
     return request<ScenariosResponse>("/scenarios");
   },
 
-  startSession() {
-    return post<SessionResponse>("/sessions");
+  startSession(scenarioId: string) {
+    return post<SessionResponse>("/sessions", {
+      scenarioId,
+    });
   },
 
   getCurrentSession() {
-    return request<SessionResponse>("/sessions/current");
+    return request<SessionResponse>(
+      "/sessions/current",
+    );
   },
 
   getRevealedEvidence() {
@@ -135,6 +140,8 @@ export const incidentApi = {
   },
 
   getResults() {
-    return request<ResultsResponse>("/sessions/results");
+    return request<ResultsResponse>(
+      "/sessions/results",
+    );
   },
 };

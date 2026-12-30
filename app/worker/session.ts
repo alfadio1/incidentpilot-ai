@@ -1,8 +1,8 @@
-
 import { DurableObject } from "cloudflare:workers";
 
 import {
   checkoutIncident,
+  getScenario,
   isEvidenceCategory,
   type EvidenceCategory,
 } from "./scenarios";
@@ -47,10 +47,9 @@ function failure(status: number, error: string) {
 export class IncidentSession extends DurableObject<WorkerEnv> {
   private readonly storageKey = "progress";
 
-  // Allow only one AI operation at a time per active object.
   private aiInProgress = false;
 
-  // Normalize sessions created before evaluation was introduced.
+  // Maintain compatibility with existing stored sessions.
   private normalize(
     progress: SessionProgress,
   ): SessionProgress {
@@ -66,45 +65,63 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
     };
   }
 
-  // Create or resume an investigation.
-  async start(): Promise<SessionProgress> {
-    const existing = await this.getProgress();
-
-    if (existing) {
-      return existing;
+  // Initialize an investigation for the selected scenario.
+  async start(
+    scenarioId: string = checkoutIncident.id,
+  ) {
+    if (!getScenario(scenarioId)) {
+      return failure(404, "Scenario not found");
     }
 
-    const progress: SessionProgress = {
-      scenarioId: checkoutIncident.id,
-      startedAt: new Date().toISOString(),
-      inspected: [],
-      hintsUsed: 0,
-      messages: [],
-      aiAttempts: 0,
-      evaluationAttempts: 0,
-      status: "active",
-      diagnosis: null,
-      result: null,
-    };
+    return this.ctx.storage.transaction(async (txn) => {
+      const stored =
+        await txn.get<SessionProgress>(this.storageKey);
 
-    await this.ctx.storage.put(
-      this.storageKey,
-      progress,
-    );
+      if (stored) {
+        const progress = this.normalize(stored);
 
-    return progress;
+        if (progress.scenarioId !== scenarioId) {
+          return failure(
+            409,
+            "This session belongs to another scenario",
+          );
+        }
+
+        return {
+          ok: true as const,
+          progress,
+        };
+      }
+
+      const progress: SessionProgress = {
+        scenarioId,
+        startedAt: new Date().toISOString(),
+        inspected: [],
+        hintsUsed: 0,
+        messages: [],
+        aiAttempts: 0,
+        evaluationAttempts: 0,
+        status: "active",
+        diagnosis: null,
+        result: null,
+      };
+
+      await txn.put(this.storageKey, progress);
+
+      return {
+        ok: true as const,
+        progress,
+      };
+    });
   }
 
-  // Recover interrupted evaluation after object restart.
+  // Recover interrupted evaluation state.
   async getProgress(): Promise<SessionProgress | null> {
     return this.ctx.storage.transaction(async (txn) => {
-      const stored = await txn.get<SessionProgress>(
-        this.storageKey,
-      );
+      const stored =
+        await txn.get<SessionProgress>(this.storageKey);
 
-      if (!stored) {
-        return null;
-      }
+      if (!stored) return null;
 
       const progress = this.normalize(stored);
 
@@ -121,22 +138,26 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
     });
   }
 
-  // Inspect evidence only while the investigation is active.
+  // Reveal evidence from the session's selected scenario.
   async inspectEvidence(category: EvidenceCategory) {
     if (!isEvidenceCategory(category)) {
       return failure(400, "Invalid evidence category");
     }
 
     return this.ctx.storage.transaction(async (txn) => {
-      const stored = await txn.get<SessionProgress>(
-        this.storageKey,
-      );
+      const stored =
+        await txn.get<SessionProgress>(this.storageKey);
 
       if (!stored) {
         return failure(404, "Session not found");
       }
 
       const progress = this.normalize(stored);
+      const scenario = getScenario(progress.scenarioId);
+
+      if (!scenario) {
+        return failure(404, "Scenario not found");
+      }
 
       if (progress.status !== "active") {
         return failure(409, "Investigation is not active");
@@ -151,37 +172,38 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
       return {
         ok: true as const,
         category,
-        evidence: checkoutIncident.evidence[category],
+        evidence: scenario.evidence[category],
         progress,
       };
     });
   }
 
-  // Reveal the next available hint.
+  // Reveal the next scenario-specific hint.
   async requestHint() {
     return this.ctx.storage.transaction(async (txn) => {
-      const stored = await txn.get<SessionProgress>(
-        this.storageKey,
-      );
+      const stored =
+        await txn.get<SessionProgress>(this.storageKey);
 
       if (!stored) {
         return failure(404, "Session not found");
       }
 
       const progress = this.normalize(stored);
+      const scenario = getScenario(progress.scenarioId);
+
+      if (!scenario) {
+        return failure(404, "Scenario not found");
+      }
 
       if (progress.status !== "active") {
         return failure(409, "Investigation is not active");
       }
 
-      if (
-        progress.hintsUsed >= checkoutIncident.hints.length
-      ) {
+      if (progress.hintsUsed >= scenario.hints.length) {
         return failure(409, "No more hints available");
       }
 
-      const hint =
-        checkoutIncident.hints[progress.hintsUsed];
+      const hint = scenario.hints[progress.hintsUsed];
 
       progress.hintsUsed += 1;
 
@@ -191,14 +213,13 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
         ok: true as const,
         hint,
         hintsRemaining:
-          checkoutIncident.hints.length -
-          progress.hintsUsed,
+          scenario.hints.length - progress.hintsUsed,
         progress,
       };
     });
   }
 
-  // Reserve an AI attempt, generate a reply, and persist memory.
+  // Reserve an AI attempt before making an external AI call.
   async sendMessage(message: string) {
     if (
       typeof message !== "string" ||
@@ -209,7 +230,10 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
     }
 
     if (this.aiInProgress) {
-      return failure(409, "An AI request is already in progress");
+      return failure(
+        409,
+        "An AI request is already in progress",
+      );
     }
 
     this.aiInProgress = true;
@@ -217,9 +241,8 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
     try {
       const reservation =
         await this.ctx.storage.transaction(async (txn) => {
-          const stored = await txn.get<SessionProgress>(
-            this.storageKey,
-          );
+          const stored =
+            await txn.get<SessionProgress>(this.storageKey);
 
           if (!stored) {
             return failure(404, "Session not found");
@@ -227,12 +250,22 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
 
           const progress = this.normalize(stored);
 
+          if (!getScenario(progress.scenarioId)) {
+            return failure(404, "Scenario not found");
+          }
+
           if (progress.status !== "active") {
-            return failure(409, "Investigation is not active");
+            return failure(
+              409,
+              "Investigation is not active",
+            );
           }
 
           if (progress.aiAttempts >= MAX_AI_ATTEMPTS) {
-            return failure(429, "AI interaction limit reached");
+            return failure(
+              429,
+              "AI interaction limit reached",
+            );
           }
 
           progress.aiAttempts += 1;
@@ -245,8 +278,14 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
           };
         });
 
-      if (!reservation.ok) {
-        return reservation;
+      if (!reservation.ok) return reservation;
+
+      const scenario = getScenario(
+        reservation.progress.scenarioId,
+      );
+
+      if (!scenario) {
+        return failure(404, "Scenario not found");
       }
 
       let reply: string;
@@ -254,7 +293,7 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
       try {
         reply = await generateAssistantReply(
           this.env.AI,
-          checkoutIncident,
+          scenario,
           reservation.progress,
           message.trim(),
         );
@@ -267,11 +306,11 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
         );
       }
 
+      // Persist the successful conversation exchange.
       return await this.ctx.storage.transaction(
         async (txn) => {
-          const stored = await txn.get<SessionProgress>(
-            this.storageKey,
-          );
+          const stored =
+            await txn.get<SessionProgress>(this.storageKey);
 
           if (!stored) {
             return failure(404, "Session not found");
@@ -312,14 +351,19 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
     }
   }
 
-  // Submit a diagnosis and complete the investigation.
-  async submitDiagnosis(submission: DiagnosisSubmission) {
+  // Evaluate the diagnosis against its scenario rubric.
+  async submitDiagnosis(
+    submission: DiagnosisSubmission,
+  ) {
     if (!isDiagnosisSubmission(submission)) {
       return failure(400, "Invalid diagnosis submission");
     }
 
     if (this.aiInProgress) {
-      return failure(409, "An AI request is already in progress");
+      return failure(
+        409,
+        "An AI request is already in progress",
+      );
     }
 
     const diagnosis: DiagnosisSubmission = {
@@ -330,12 +374,10 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
     this.aiInProgress = true;
 
     try {
-      // Persist the submission before external AI inference.
       const reservation =
         await this.ctx.storage.transaction(async (txn) => {
-          const stored = await txn.get<SessionProgress>(
-            this.storageKey,
-          );
+          const stored =
+            await txn.get<SessionProgress>(this.storageKey);
 
           if (!stored) {
             return failure(404, "Session not found");
@@ -343,7 +385,10 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
 
           const progress = this.normalize(stored);
 
-          // Return the existing result without another AI call.
+          if (!getScenario(progress.scenarioId)) {
+            return failure(404, "Scenario not found");
+          }
+
           if (progress.status === "completed") {
             return {
               ok: true as const,
@@ -355,7 +400,10 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
             progress.evaluationAttempts >=
             MAX_EVALUATION_ATTEMPTS
           ) {
-            return failure(429, "Evaluation attempt limit reached");
+            return failure(
+              429,
+              "Evaluation attempt limit reached",
+            );
           }
 
           progress.diagnosis = diagnosis;
@@ -370,9 +418,7 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
           };
         });
 
-      if (!reservation.ok) {
-        return reservation;
-      }
+      if (!reservation.ok) return reservation;
 
       if (
         reservation.progress.status === "completed" &&
@@ -385,30 +431,30 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
         };
       }
 
+      const scenario = getScenario(
+        reservation.progress.scenarioId,
+      );
+
+      if (!scenario) {
+        return failure(404, "Scenario not found");
+      }
+
       let result: InvestigationResult;
 
       try {
-        // External inference must remain outside transactions.
         result = await evaluateDiagnosis(
           this.env.AI,
-          checkoutIncident,
+          scenario,
           diagnosis,
           reservation.progress.inspected,
           reservation.progress.hintsUsed,
         );
-      } catch (error) {
-        console.error(
-          "diagnosis_evaluation_failed",
-          error instanceof Error
-            ? error.message
-            : "Unknown evaluation error",
-        );
+      } catch {
+        console.error("diagnosis_evaluation_failed");
 
-        // Preserve the submission and allow another attempt.
         await this.ctx.storage.transaction(async (txn) => {
-          const stored = await txn.get<SessionProgress>(
-            this.storageKey,
-          );
+          const stored =
+            await txn.get<SessionProgress>(this.storageKey);
 
           if (stored) {
             const progress = this.normalize(stored);
@@ -425,12 +471,11 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
         );
       }
 
-      // Atomically persist the final score and completed status.
+      // Store the completed result.
       return await this.ctx.storage.transaction(
         async (txn) => {
-          const stored = await txn.get<SessionProgress>(
-            this.storageKey,
-          );
+          const stored =
+            await txn.get<SessionProgress>(this.storageKey);
 
           if (!stored) {
             return failure(404, "Session not found");
@@ -455,7 +500,6 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
     }
   }
 
-  // Retrieve the persisted final evaluation.
   async getResult() {
     const progress = await this.getProgress();
 
@@ -467,7 +511,10 @@ export class IncidentSession extends DurableObject<WorkerEnv> {
       progress.status !== "completed" ||
       !progress.result
     ) {
-      return failure(409, "Investigation is not completed");
+      return failure(
+        409,
+        "Investigation is not completed",
+      );
     }
 
     return {

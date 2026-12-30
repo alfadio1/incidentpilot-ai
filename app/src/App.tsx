@@ -53,7 +53,7 @@ function App() {
 
   const startLock = useRef(false);
 
-  // Load scenarios and restore persisted session state.
+  // Restore the current browser session.
   const bootstrap = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -85,23 +85,22 @@ function App() {
 
       setProgress(restoredProgress);
 
-      if (restoredProgress) {
-        if (restoredProgress.status === "completed") {
-          setPage("results");
-          setDiagnosisOpen(false);
-        } else {
-          setPage("investigation");
-
-          // Restore a previously submitted diagnosis
-          // when evaluation was interrupted or failed.
-          setDiagnosisOpen(
-            restoredProgress.diagnosis !== null ||
-              restoredProgress.status === "evaluating",
-          );
-        }
-      } else {
+      if (!restoredProgress) {
         setPage("scenarios");
         setDiagnosisOpen(false);
+        return;
+      }
+
+      if (restoredProgress.status === "completed") {
+        setPage("results");
+        setDiagnosisOpen(false);
+      } else {
+        setPage("investigation");
+
+        setDiagnosisOpen(
+          restoredProgress.diagnosis !== null ||
+            restoredProgress.status === "evaluating",
+        );
       }
     } catch (error) {
       setError(
@@ -118,18 +117,29 @@ function App() {
     void bootstrap();
   }, [bootstrap]);
 
-  // Create or resume the anonymous investigation.
-  async function startInvestigation() {
+  // Start a selected scenario or resume an active session.
+  async function startInvestigation(
+    scenarioId: string,
+  ) {
     if (startLock.current) return;
 
-    if (progress) {
-      setPage(
-        progress.status === "completed"
-          ? "results"
-          : "investigation",
+    if (
+      progress &&
+      progress.status !== "completed"
+    ) {
+      if (progress.scenarioId !== scenarioId) {
+        setError(
+          "Complete your active investigation before starting another scenario.",
+        );
+        return;
+      }
+
+      setDiagnosisOpen(
+        progress.status === "evaluating" ||
+          progress.diagnosis !== null,
       );
 
-      setDiagnosisOpen(false);
+      setPage("investigation");
       return;
     }
 
@@ -138,17 +148,17 @@ function App() {
     setError(null);
 
     try {
-      const response = await incidentApi.startSession();
+      const response =
+        await incidentApi.startSession(scenarioId);
 
       setProgress(response.progress);
+      setDiagnosisOpen(false);
 
       setPage(
         response.progress.status === "completed"
           ? "results"
           : "investigation",
       );
-
-      setDiagnosisOpen(false);
     } catch (error) {
       setError(
         error instanceof Error
@@ -162,11 +172,13 @@ function App() {
   }
 
   function navigate(nextPage: WorkspacePage) {
+    if (starting) return;
+
     setDiagnosisOpen(false);
     setPage(nextPage);
   }
 
-  // Keep the result returned by the backend authoritative.
+  // Display the authoritative backend evaluation.
   function completeInvestigation(
     completedProgress: SessionProgress,
   ) {
@@ -178,6 +190,10 @@ function App() {
   const currentScenario = scenarios.find(
     (scenario) => scenario.id === progress?.scenarioId,
   );
+
+  const investigationKey = progress
+    ? `${progress.scenarioId}-${progress.startedAt}`
+    : "";
 
   return (
     <AppShell
@@ -193,7 +209,10 @@ function App() {
           loading={loading}
           starting={starting}
           error={error}
-          onStart={() => void startInvestigation()}
+          onStart={(scenarioId) =>
+            void startInvestigation(scenarioId)
+          }
+          onResults={() => navigate("results")}
           onRetry={() => void bootstrap()}
         />
       )}
@@ -203,7 +222,7 @@ function App() {
         currentScenario &&
         !diagnosisOpen && (
           <InvestigationPage
-            key={progress.startedAt}
+            key={investigationKey}
             scenario={currentScenario}
             progress={progress}
             onProgressChange={setProgress}
@@ -217,7 +236,7 @@ function App() {
         currentScenario &&
         diagnosisOpen && (
           <DiagnosisPage
-            key={progress.startedAt}
+            key={investigationKey}
             scenario={currentScenario}
             progress={progress}
             onBack={() => setDiagnosisOpen(false)}
