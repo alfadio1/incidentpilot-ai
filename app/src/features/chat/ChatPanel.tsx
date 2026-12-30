@@ -1,4 +1,3 @@
-
 import {
   useEffect,
   useRef,
@@ -33,6 +32,9 @@ import {
   type EvidenceCategory,
 } from "../../types/incident";
 
+import { useVoice } from "../../hooks/useVoice";
+import { VoiceControls } from "./VoiceControls";
+
 interface ChatPanelProps {
   messages: ChatMessage[];
   pendingMessage: string | null;
@@ -47,13 +49,12 @@ interface ChatPanelProps {
 const Panel = styled(Card)`
   display: flex;
   flex-direction: column;
-
-  height: 690px;
+  height: 760px;
   overflow: hidden;
 
   @media (max-width: ${({ theme }) =>
     theme.breakpoint.tablet}) {
-    height: 650px;
+    height: 720px;
   }
 `;
 
@@ -66,7 +67,6 @@ const HeaderTitle = styled.div`
 const MentorIcon = styled.div`
   display: grid;
   place-items: center;
-
   width: 32px;
   height: 32px;
   flex-shrink: 0;
@@ -100,7 +100,6 @@ const Conversation = styled.div`
   display: flex;
   flex-direction: column;
   gap: 24px;
-
   padding: 20px;
 `;
 
@@ -114,13 +113,11 @@ const Welcome = styled.div`
 const WelcomeIcon = styled.div`
   display: grid;
   place-items: center;
-
   width: 44px;
   height: 44px;
 
   background: ${({ theme }) => theme.colors.accentMuted};
   color: ${({ theme }) => theme.colors.accent};
-
   border-radius: 8px;
 `;
 
@@ -147,7 +144,6 @@ const Suggestion = styled.button`
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-
   padding: 11px 12px;
 
   color: ${({ theme }) => theme.colors.textSecondary};
@@ -158,7 +154,6 @@ const Suggestion = styled.button`
 
   font-size: 12px;
   text-align: left;
-
   transition: ${({ theme }) => theme.transition};
 
   &:hover:not(:disabled) {
@@ -176,11 +171,10 @@ const Suggestion = styled.button`
   }
 `;
 
-const Message = styled.div<{
-  $user: boolean;
-}>`
+const Message = styled.div<{ $user: boolean }>`
   display: flex;
   flex-direction: column;
+
   align-items: ${({ $user }) =>
     $user ? "flex-end" : "flex-start"};
 
@@ -196,12 +190,9 @@ const MessageHeader = styled.div`
   font-size: 10px;
 `;
 
-const Avatar = styled.div<{
-  $user: boolean;
-}>`
+const Avatar = styled.div<{ $user: boolean }>`
   display: grid;
   place-items: center;
-
   width: 23px;
   height: 23px;
 
@@ -223,9 +214,7 @@ const Author = styled.span`
   font-size: 11px;
 `;
 
-const Bubble = styled.div<{
-  $user: boolean;
-}>`
+const Bubble = styled.div<{ $user: boolean }>`
   max-width: ${({ $user }) => $user ? "90%" : "100%"};
 
   padding: ${({ $user }) =>
@@ -240,7 +229,6 @@ const Bubble = styled.div<{
 
   font-size: 13px;
   line-height: 1.85;
-
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 `;
@@ -266,7 +254,7 @@ const Composer = styled.form`
 const ChatInput = styled(TextArea)`
   display: block;
   min-height: 76px;
-  max-height: 180px;
+  max-height: 140px;
   font-size: 13px;
 `;
 
@@ -282,6 +270,14 @@ const Counter = styled.span`
   color: ${({ theme }) => theme.colors.textMuted};
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+`;
+
+const VoiceSection = styled.div`
+  margin-top: 12px;
+  padding-top: 12px;
+
+  border-top: 1px solid
+    ${({ theme }) => theme.colors.border};
 `;
 
 const Disclaimer = styled.div`
@@ -366,37 +362,81 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
 
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const conversationRef =
+    useRef<HTMLDivElement>(null);
 
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef =
+    useRef<HTMLTextAreaElement>(null);
+
+  const submitLock = useRef(false);
 
   const disabled =
     busy || !active || remaining === 0;
 
+  // Append recognized speech to the editable message draft.
+  const voice = useVoice((transcript) => {
+    setDraft((current) =>
+      `${current.trim()} ${transcript}`
+        .trim()
+        .slice(0, MAX_CHAT_LENGTH),
+    );
+  });
+
+  const {
+    stopListening,
+    listening,
+    stopSpeaking,
+  } = voice;
+
+  const latestResponse = [...messages]
+    .reverse()
+    .find((message) => message.role === "assistant");
+
+  // Scroll the conversation without moving the entire page.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({
-      behavior: "instant",
-      block: "nearest",
-    });
+    const conversation = conversationRef.current;
+
+    if (conversation) {
+      conversation.scrollTop = conversation.scrollHeight;
+    }
   }, [messages, pendingMessage, sending]);
+
+  useEffect(() => {
+    if (disabled && listening) {
+      stopListening();
+    }
+  }, [disabled, listening, stopListening]);
 
   async function submitMessage(event?: FormEvent) {
     event?.preventDefault();
 
     const message = draft.trim();
 
-    if (!message || disabled) return;
-
-    setDraft("");
-
-    const success = await onSend(message);
-
-    // Restore the draft if the server rejects the request.
-    if (!success) {
-      setDraft(message);
+    if (
+      !message ||
+      disabled ||
+      listening ||
+      submitLock.current
+    ) {
+      return;
     }
 
-    inputRef.current?.focus();
+    submitLock.current = true;
+    stopSpeaking();
+    setDraft("");
+
+    try {
+      const success = await onSend(message);
+
+      if (!success) {
+        setDraft(message);
+      }
+    } catch {
+      setDraft(message);
+    } finally {
+      submitLock.current = false;
+      inputRef.current?.focus();
+    }
   }
 
   function chooseSuggestion(question: string) {
@@ -422,11 +462,13 @@ export function ChatPanel({
           <UsageValue>
             {remaining}/{MAX_AI_INTERACTIONS}
           </UsageValue>
+
           <Subtitle>Remaining</Subtitle>
         </Usage>
       </CardHeader>
 
       <Conversation
+        ref={conversationRef}
         role="log"
         aria-label="Incident mentor conversation"
         aria-live="polite"
@@ -453,7 +495,7 @@ export function ChatPanel({
                 <Suggestion
                   key={question}
                   type="button"
-                  disabled={disabled}
+                  disabled={disabled || listening}
                   onClick={() => chooseSuggestion(question)}
                 >
                   {question}
@@ -477,6 +519,7 @@ export function ChatPanel({
               <Avatar $user>
                 <UserRound size={13} />
               </Avatar>
+
               <Author>You</Author>
               <span>Sending</span>
             </MessageHeader>
@@ -491,11 +534,11 @@ export function ChatPanel({
             Analyzing investigation context...
           </Pending>
         )}
-
-        <div ref={bottomRef} />
       </Conversation>
 
-      <Composer onSubmit={(event) => void submitMessage(event)}>
+      <Composer
+        onSubmit={(event) => void submitMessage(event)}
+      >
         <ChatInput
           ref={inputRef}
           aria-label="Message the incident mentor"
@@ -507,7 +550,9 @@ export function ChatPanel({
               ? "Investigation is no longer active"
               : remaining === 0
                 ? "AI interaction limit reached"
-                : "Ask about the incident..."
+                : listening
+                  ? "Listening to your message..."
+                  : "Ask about the incident..."
           }
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -529,15 +574,40 @@ export function ChatPanel({
 
           <Button
             type="submit"
-            disabled={disabled || !draft.trim()}
+            disabled={
+              disabled || listening || !draft.trim()
+            }
           >
             {sending ? <Spinner /> : <Send size={15} />}
+
             {sending ? "Sending" : "Send"}
           </Button>
         </ComposerActions>
 
+        <VoiceSection>
+          <VoiceControls
+            recognitionSupported={voice.recognitionSupported}
+            synthesisSupported={voice.synthesisSupported}
+            listening={voice.listening}
+            speaking={voice.speaking}
+            disabled={disabled}
+            hasResponse={Boolean(latestResponse)}
+            interimTranscript={voice.interimTranscript}
+            error={voice.error}
+            onStart={voice.startListening}
+            onStop={voice.stopListening}
+            onSpeak={() => {
+              if (latestResponse) {
+                voice.speak(latestResponse.content);
+              }
+            }}
+            onStopSpeaking={voice.stopSpeaking}
+          />
+        </VoiceSection>
+
         <Disclaimer>
           <Info size={12} />
+
           <span>
             AI responses may be inaccurate.
             Validate conclusions against the evidence.

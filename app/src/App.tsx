@@ -1,17 +1,9 @@
-
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
-
-import {
-  ClipboardCheck,
-  ArrowLeft,
-  FileText,
-} from "lucide-react";
-
-import styled from "styled-components";
 
 import {
   AppShell,
@@ -19,16 +11,16 @@ import {
 } from "./components/layout/AppShell";
 
 import {
-  Button,
-  Card,
-  Badge,
-  MutedText,
   ErrorNotice,
 } from "./components/ui/primitives";
 
 import { ScenarioLibrary } from "./features/scenarios/ScenarioLibrary";
 
 import { InvestigationPage } from "./features/investigation/InvestigationPage";
+
+import { DiagnosisPage } from "./features/diagnosis/DiagnosisPage";
+
+import { ResultsPage } from "./features/results/ResultsPage";
 
 import {
   ApiError,
@@ -39,58 +31,6 @@ import type {
   Scenario,
   SessionProgress,
 } from "./types/incident";
-
-const WorkspacePreview = styled(Card)`
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 16px;
-
-  padding: 28px;
-`;
-
-const PreviewTitle = styled.h1`
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.7px;
-`;
-
-const PreviewIcon = styled.div`
-  display: grid;
-  place-items: center;
-
-  width: 44px;
-  height: 44px;
-
-  color: ${({ theme }) => theme.colors.accent};
-  background: ${({ theme }) => theme.colors.accentMuted};
-
-  border-radius: 6px;
-`;
-
-const Backdrop = styled.div`
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-
-  display: flex;
-  align-items: center;
-  justify-content: center;
-
-  padding: 20px;
-  background: rgba(0, 0, 0, 0.65);
-`;
-
-const Dialog = styled(Card)`
-  width: 100%;
-  max-width: 460px;
-  padding: 24px;
-
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 16px;
-`;
 
 function App() {
   const [page, setPage] =
@@ -111,7 +51,9 @@ function App() {
   const [diagnosisOpen, setDiagnosisOpen] =
     useState(false);
 
-  // Load scenarios and restore an existing session.
+  const startLock = useRef(false);
+
+  // Load scenarios and restore persisted session state.
   const bootstrap = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -143,13 +85,23 @@ function App() {
 
       setProgress(restoredProgress);
 
-      // Restore the workspace automatically after refresh.
       if (restoredProgress) {
-        setPage(
-          restoredProgress.status === "completed"
-            ? "results"
-            : "investigation",
-        );
+        if (restoredProgress.status === "completed") {
+          setPage("results");
+          setDiagnosisOpen(false);
+        } else {
+          setPage("investigation");
+
+          // Restore a previously submitted diagnosis
+          // when evaluation was interrupted or failed.
+          setDiagnosisOpen(
+            restoredProgress.diagnosis !== null ||
+              restoredProgress.status === "evaluating",
+          );
+        }
+      } else {
+        setPage("scenarios");
+        setDiagnosisOpen(false);
       }
     } catch (error) {
       setError(
@@ -166,9 +118,9 @@ function App() {
     void bootstrap();
   }, [bootstrap]);
 
-  // Create or resume the current investigation.
+  // Create or resume the anonymous investigation.
   async function startInvestigation() {
-    if (starting) return;
+    if (startLock.current) return;
 
     if (progress) {
       setPage(
@@ -177,9 +129,11 @@ function App() {
           : "investigation",
       );
 
+      setDiagnosisOpen(false);
       return;
     }
 
+    startLock.current = true;
     setStarting(true);
     setError(null);
 
@@ -193,6 +147,8 @@ function App() {
           ? "results"
           : "investigation",
       );
+
+      setDiagnosisOpen(false);
     } catch (error) {
       setError(
         error instanceof Error
@@ -200,8 +156,23 @@ function App() {
           : "Unable to start the investigation.",
       );
     } finally {
+      startLock.current = false;
       setStarting(false);
     }
+  }
+
+  function navigate(nextPage: WorkspacePage) {
+    setDiagnosisOpen(false);
+    setPage(nextPage);
+  }
+
+  // Keep the result returned by the backend authoritative.
+  function completeInvestigation(
+    completedProgress: SessionProgress,
+  ) {
+    setProgress(completedProgress);
+    setDiagnosisOpen(false);
+    setPage("results");
   }
 
   const currentScenario = scenarios.find(
@@ -213,7 +184,7 @@ function App() {
       page={page}
       hasSession={progress !== null}
       hasResults={progress?.result != null}
-      onNavigate={setPage}
+      onNavigate={navigate}
     >
       {page === "scenarios" && (
         <ScenarioLibrary
@@ -229,14 +200,29 @@ function App() {
 
       {page === "investigation" &&
         progress &&
-        currentScenario && (
+        currentScenario &&
+        !diagnosisOpen && (
           <InvestigationPage
             key={progress.startedAt}
             scenario={currentScenario}
             progress={progress}
             onProgressChange={setProgress}
             onDiagnosis={() => setDiagnosisOpen(true)}
-            onResults={() => setPage("results")}
+            onResults={() => navigate("results")}
+          />
+        )}
+
+      {page === "investigation" &&
+        progress &&
+        currentScenario &&
+        diagnosisOpen && (
+          <DiagnosisPage
+            key={progress.startedAt}
+            scenario={currentScenario}
+            progress={progress}
+            onBack={() => setDiagnosisOpen(false)}
+            onProgressChange={setProgress}
+            onComplete={completeInvestigation}
           />
         )}
 
@@ -248,71 +234,27 @@ function App() {
           </ErrorNotice>
         )}
 
-      {page === "results" && progress?.result && (
-        <WorkspacePreview>
-          <PreviewIcon>
-            <ClipboardCheck size={24} strokeWidth={1.6} />
-          </PreviewIcon>
+      {page === "results" &&
+        progress &&
+        progress.result &&
+        currentScenario && (
+          <ResultsPage
+            scenario={currentScenario}
+            progress={progress}
+            result={progress.result}
+            onReview={() => navigate("investigation")}
+            onLibrary={() => navigate("scenarios")}
+          />
+        )}
 
-          <Badge $tone="success">Completed</Badge>
-
-          <PreviewTitle>
-            Investigation score: {progress.result.score}/100
-          </PreviewTitle>
-
-          <MutedText>
-            {progress.result.feedback}
-          </MutedText>
-
-          <Button
-            $variant="secondary"
-            onClick={() => setPage("investigation")}
-          >
-            <ArrowLeft size={15} />
-            Review investigation
-          </Button>
-        </WorkspacePreview>
-      )}
-
-      {diagnosisOpen && (
-        <Backdrop
-          onClick={() => setDiagnosisOpen(false)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              setDiagnosisOpen(false);
-            }
-          }}
-        >
-          <Dialog
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="diagnosis-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <PreviewIcon>
-              <FileText size={24} strokeWidth={1.6} />
-            </PreviewIcon>
-
-            <PreviewTitle id="diagnosis-title">
-              Final diagnosis
-            </PreviewTitle>
-
-            <MutedText>
-              Your investigation progress has been
-              preserved. The diagnosis submission form
-              and evaluation dashboard will be enabled
-              in the next implementation milestone.
-            </MutedText>
-
-            <Button
-              autoFocus
-              onClick={() => setDiagnosisOpen(false)}
-            >
-              Continue investigation
-            </Button>
-          </Dialog>
-        </Backdrop>
-      )}
+      {page === "results" &&
+        progress?.result &&
+        !currentScenario && (
+          <ErrorNotice>
+            The incident scenario associated with
+            this result is unavailable.
+          </ErrorNotice>
+        )}
     </AppShell>
   );
 }
