@@ -9,6 +9,10 @@ export type InvestigationStatus =
   | "evaluating"
   | "completed";
 
+export const MAX_AI_INTERACTIONS = 15;
+export const MAX_HINTS = 2;
+export const MAX_CHAT_LENGTH = 1000;
+
 export interface Scenario {
   id: string;
   title: string;
@@ -56,6 +60,10 @@ export interface SessionProgress {
   result: InvestigationResult | null;
 }
 
+export type RevealedEvidence = Partial<
+  Record<EvidenceCategory, string[]>
+>;
+
 export interface ScenariosResponse {
   scenarios: Scenario[];
 }
@@ -67,6 +75,12 @@ export interface SessionResponse {
 export interface EvidenceResponse {
   category: EvidenceCategory;
   evidence: string[];
+  progress: SessionProgress;
+}
+
+export interface RevealedEvidenceResponse {
+  evidence: RevealedEvidence;
+  hints: string[];
   progress: SessionProgress;
 }
 

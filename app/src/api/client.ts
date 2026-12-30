@@ -7,6 +7,7 @@ import type {
   HintResponse,
   MessageResponse,
   ResultsResponse,
+  RevealedEvidenceResponse,
   ScenariosResponse,
   SessionResponse,
 } from "../types/incident";
@@ -21,7 +22,7 @@ export class ApiError extends Error {
   }
 }
 
-// Centralized request handling for the same-origin Worker API.
+// Centralized same-origin API communication.
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -100,6 +101,12 @@ export const incidentApi = {
 
   getCurrentSession() {
     return request<SessionResponse>("/sessions/current");
+  },
+
+  getRevealedEvidence() {
+    return request<RevealedEvidenceResponse>(
+      "/sessions/evidence",
+    );
   },
 
   inspectEvidence(category: EvidenceCategory) {

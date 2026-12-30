@@ -10,7 +10,6 @@ import {
 } from "./ai";
 
 import { isDiagnosisSubmission } from "./evaluation";
-
 import { IncidentSession } from "./session";
 
 export { IncidentSession };
@@ -20,7 +19,6 @@ const COOKIE_NAME = "incidentpilot_session";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-// Extract the anonymous session identifier.
 function sessionIdFromCookie(
   request: Request,
 ): string | null {
@@ -36,7 +34,6 @@ function sessionIdFromCookie(
   return id && UUID_PATTERN.test(id) ? id : null;
 }
 
-// Prevent caching of investigation responses.
 function json(data: unknown, status = 200): Response {
   return Response.json(data, {
     status,
@@ -46,7 +43,6 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-// Safely parse incoming JSON.
 async function readJson(
   request: Request,
 ): Promise<unknown> {
@@ -72,7 +68,7 @@ export default {
           DurableObjectNamespace<IncidentSession>;
       };
 
-    // Health check.
+    // Service health.
     if (
       request.method === "GET" &&
       pathname === "/api/health"
@@ -83,26 +79,20 @@ export default {
       });
     }
 
-    // Return public scenario information only.
+    // Public scenario metadata.
     if (
       request.method === "GET" &&
       pathname === "/api/scenarios"
     ) {
-      const {
-        id,
-        title,
-        alert,
-        description,
-      } = checkoutIncident;
+      const { id, title, alert, description } =
+        checkoutIncident;
 
       return json({
-        scenarios: [
-          { id, title, alert, description },
-        ],
+        scenarios: [{ id, title, alert, description }],
       });
     }
 
-    // Create or resume an investigation.
+    // Create or resume an anonymous session.
     if (
       request.method === "POST" &&
       pathname === "/api/sessions"
@@ -144,20 +134,16 @@ export default {
       );
     }
 
-    // Remaining session endpoints require a session cookie.
     if (pathname.startsWith("/api/sessions/")) {
       const sessionId = sessionIdFromCookie(request);
 
       if (!sessionId) {
-        return json(
-          { error: "No active session" },
-          401,
-        );
+        return json({ error: "No active session" }, 401);
       }
 
       const session = sessions.getByName(sessionId);
 
-      // Retrieve saved investigation progress.
+      // Retrieve persisted investigation progress.
       if (
         request.method === "GET" &&
         pathname === "/api/sessions/current"
@@ -165,16 +151,43 @@ export default {
         const progress = await session.getProgress();
 
         if (!progress) {
-          return json(
-            { error: "Session not found" },
-            404,
-          );
+          return json({ error: "Session not found" }, 404);
         }
 
         return json({ progress });
       }
 
-      // Inspect an evidence category.
+      // Restore only previously revealed evidence and hints.
+      if (
+        request.method === "GET" &&
+        pathname === "/api/sessions/evidence"
+      ) {
+        const progress = await session.getProgress();
+
+        if (!progress) {
+          return json({ error: "Session not found" }, 404);
+        }
+
+        const evidence = Object.fromEntries(
+          progress.inspected.map((category) => [
+            category,
+            checkoutIncident.evidence[category],
+          ]),
+        );
+
+        const hints = checkoutIncident.hints.slice(
+          0,
+          progress.hintsUsed,
+        );
+
+        return json({
+          evidence,
+          hints,
+          progress,
+        });
+      }
+
+      // Reveal an evidence category.
       if (
         request.method === "POST" &&
         pathname === "/api/sessions/evidence"
@@ -214,7 +227,7 @@ export default {
         });
       }
 
-      // Request the next hint.
+      // Reveal the next available hint.
       if (
         request.method === "POST" &&
         pathname === "/api/sessions/hints"
@@ -235,7 +248,7 @@ export default {
         });
       }
 
-      // Send a message to the AI mentor.
+      // Process an AI mentor message.
       if (
         request.method === "POST" &&
         pathname === "/api/sessions/messages"
@@ -278,7 +291,7 @@ export default {
         });
       }
 
-      // Submit a diagnosis for final AI evaluation.
+      // Submit and evaluate a final diagnosis.
       if (
         request.method === "POST" &&
         pathname === "/api/sessions/diagnosis"
@@ -311,7 +324,7 @@ export default {
         });
       }
 
-      // Retrieve the final evaluation.
+      // Retrieve a completed evaluation.
       if (
         request.method === "GET" &&
         pathname === "/api/sessions/results"
