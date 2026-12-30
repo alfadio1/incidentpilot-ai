@@ -11,8 +11,10 @@
     "deploy": "cf deploy"
   },
   "dependencies": {
+    "lucide-react": "1.97.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "styled-components": "6.7.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0",
