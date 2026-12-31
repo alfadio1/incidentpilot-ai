@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.worker.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": [
+      "@cloudflare/vitest-plugin/types"
+    ],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "./**/*.ts",
+    "../../worker/**/*.ts",
+    "../../.cloudflare/types/index.d.ts"
+  ]
+}

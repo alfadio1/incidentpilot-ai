@@ -5,7 +5,7 @@ export const DAILY_AI_BUDGET = 8000;
 export const CHAT_RESERVATION = 120;
 export const EVALUATION_RESERVATION = 150;
 
-export const MAX_DAILY_BROWSER_SESSIONS = 6;
+export const MAX_DAILY_BROWSER_SESSIONS = 5;
 export const MAX_DAILY_IP_SESSIONS = 10;
 
 const MAX_DAILY_GLOBAL_SESSIONS = 100;
