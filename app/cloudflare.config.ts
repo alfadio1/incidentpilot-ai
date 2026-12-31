@@ -1,4 +1,3 @@
-
 import {
   bindings,
   exports as cloudflareExports,
@@ -20,15 +19,21 @@ export default {
       runWorkerFirst: ["/api/*"],
     },
 
-    // Connect the Worker to Cloudflare's hosted AI service.
     env: {
       AI: bindings.ai({
         dev: { remote: true },
       }),
+
+      SESSION_SIGNING_SECRET: bindings.secret(),
+      TURNSTILE_SECRET_KEY: bindings.secret(),
     },
 
     exports: {
       IncidentSession: cloudflareExports.durableObject({
+        storage: "sqlite",
+      }),
+
+      UsageGuard: cloudflareExports.durableObject({
         storage: "sqlite",
       }),
     },

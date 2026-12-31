@@ -96,9 +96,13 @@ export const incidentApi = {
     return request<ScenariosResponse>("/scenarios");
   },
 
-  startSession(scenarioId: string) {
+  startSession(
+    scenarioId: string,
+    turnstileToken: string,
+  ) {
     return post<SessionResponse>("/sessions", {
       scenarioId,
+      turnstileToken,
     });
   },
 

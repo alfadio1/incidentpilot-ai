@@ -5,14 +5,25 @@ import {
   useState,
 } from "react";
 
+import styled from "styled-components";
+
 import {
   AppShell,
   type WorkspacePage,
 } from "./components/layout/AppShell";
 
 import {
+  Button,
+  Card,
+  CardBody,
+  SectionTitle,
+  MutedText,
   ErrorNotice,
 } from "./components/ui/primitives";
+
+import {
+  TurnstileChallenge,
+} from "./components/security/TurnstileChallenge";
 
 import { ScenarioLibrary } from "./features/scenarios/ScenarioLibrary";
 
@@ -31,6 +42,26 @@ import type {
   Scenario,
   SessionProgress,
 } from "./types/incident";
+
+// Human verification card and layout.
+const VerificationCard = styled(Card)`
+  max-width: 520px;
+  margin: 0 auto
+    ${({ theme }) => theme.spacing.xl};
+`;
+
+const VerificationContent = styled(CardBody)`
+  display: flex;
+  flex-direction: column;
+  gap: ${({ theme }) => theme.spacing.lg};
+`;
+
+const VerificationActions = styled.div`
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: ${({ theme }) => theme.spacing.sm};
+`;
 
 function App() {
   const [page, setPage] =
@@ -52,6 +83,16 @@ function App() {
     useState(false);
 
   const startLock = useRef(false);
+
+  // Human verification state.
+  const [pendingScenarioId, setPendingScenarioId] =
+    useState<string | null>(null);
+
+  const [turnstileToken, setTurnstileToken] =
+    useState<string | null>(null);
+
+  const [verificationAttempt, setVerificationAttempt] =
+    useState(0);
 
   // Restore the current browser session.
   const bootstrap = useCallback(async () => {
@@ -117,8 +158,9 @@ function App() {
     void bootstrap();
   }, [bootstrap]);
 
-  // Start a selected scenario or resume an active session.
-  async function startInvestigation(
+  // Resume an active investigation or initiate
+  // human verification for a new investigation.
+  function selectInvestigation(
     scenarioId: string,
   ) {
     if (startLock.current) return;
@@ -143,16 +185,43 @@ function App() {
       return;
     }
 
+    setError(null);
+    setTurnstileToken(null);
+    setPendingScenarioId(scenarioId);
+
+    setVerificationAttempt(
+      (current) => current + 1,
+    );
+  }
+
+  // Create a new investigation after successful
+  // Turnstile human verification.
+  async function startInvestigation() {
+    if (
+      startLock.current ||
+      !pendingScenarioId ||
+      !turnstileToken
+    ) {
+      return;
+    }
+
     startLock.current = true;
+
     setStarting(true);
     setError(null);
 
     try {
       const response =
-        await incidentApi.startSession(scenarioId);
+        await incidentApi.startSession(
+          pendingScenarioId,
+          turnstileToken,
+        );
 
       setProgress(response.progress);
       setDiagnosisOpen(false);
+
+      setPendingScenarioId(null);
+      setTurnstileToken(null);
 
       setPage(
         response.progress.status === "completed"
@@ -165,14 +234,35 @@ function App() {
           ? error.message
           : "Unable to start the investigation.",
       );
+
+      // Turnstile tokens are single-use.
+      // Generate a fresh challenge after failure.
+      setTurnstileToken(null);
+
+      setVerificationAttempt(
+        (current) => current + 1,
+      );
     } finally {
       startLock.current = false;
       setStarting(false);
     }
   }
 
+  // Cancel pending human verification.
+  function cancelVerification() {
+    if (startLock.current) return;
+
+    setPendingScenarioId(null);
+    setTurnstileToken(null);
+    setError(null);
+  }
+
+  // Navigate between workspace pages.
   function navigate(nextPage: WorkspacePage) {
-    if (starting) return;
+    if (startLock.current || starting) return;
+
+    setPendingScenarioId(null);
+    setTurnstileToken(null);
 
     setDiagnosisOpen(false);
     setPage(nextPage);
@@ -191,6 +281,10 @@ function App() {
     (scenario) => scenario.id === progress?.scenarioId,
   );
 
+  const pendingScenario = scenarios.find(
+    (scenario) => scenario.id === pendingScenarioId,
+  );
+
   const investigationKey = progress
     ? `${progress.scenarioId}-${progress.startedAt}`
     : "";
@@ -202,21 +296,82 @@ function App() {
       hasResults={progress?.result != null}
       onNavigate={navigate}
     >
+      {/* Incident library and human verification */}
       {page === "scenarios" && (
-        <ScenarioLibrary
-          scenarios={scenarios}
-          progress={progress}
-          loading={loading}
-          starting={starting}
-          error={error}
-          onStart={(scenarioId) =>
-            void startInvestigation(scenarioId)
-          }
-          onResults={() => navigate("results")}
-          onRetry={() => void bootstrap()}
-        />
+        <>
+          {pendingScenarioId && (
+            <VerificationCard>
+              <VerificationContent>
+                <SectionTitle>
+                  Human verification
+                </SectionTitle>
+
+                <MutedText>
+                  Complete this security check before
+                  starting your investigation. This helps
+                  protect the shared AI service from
+                  automated abuse.
+                </MutedText>
+
+                <MutedText>
+                  Selected incident:{" "}
+                  {pendingScenario?.title}
+                </MutedText>
+
+                <TurnstileChallenge
+                  key={verificationAttempt}
+                  onToken={setTurnstileToken}
+                />
+
+                {error && (
+                  <ErrorNotice>
+                    {error}
+                  </ErrorNotice>
+                )}
+
+                <VerificationActions>
+                  <Button
+                    $variant="secondary"
+                    disabled={starting}
+                    onClick={cancelVerification}
+                  >
+                    Cancel
+                  </Button>
+
+                  <Button
+                    disabled={
+                      starting || !turnstileToken
+                    }
+                    onClick={() =>
+                      void startInvestigation()
+                    }
+                  >
+                    {starting
+                      ? "Starting..."
+                      : "Begin investigation"}
+                  </Button>
+                </VerificationActions>
+              </VerificationContent>
+            </VerificationCard>
+          )}
+
+          <ScenarioLibrary
+            scenarios={scenarios}
+            progress={progress}
+            loading={loading}
+            starting={starting}
+            pendingScenarioId={pendingScenarioId}
+            error={
+              pendingScenarioId ? null : error
+            }
+            onStart={selectInvestigation}
+            onResults={() => navigate("results")}
+            onRetry={() => void bootstrap()}
+          />
+        </>
       )}
 
+      {/* Active investigation workspace */}
       {page === "investigation" &&
         progress &&
         currentScenario &&
@@ -231,6 +386,7 @@ function App() {
           />
         )}
 
+      {/* Diagnosis submission workspace */}
       {page === "investigation" &&
         progress &&
         currentScenario &&
@@ -245,6 +401,7 @@ function App() {
           />
         )}
 
+      {/* Missing investigation scenario */}
       {page === "investigation" &&
         progress &&
         !currentScenario && (
@@ -253,6 +410,7 @@ function App() {
           </ErrorNotice>
         )}
 
+      {/* Completed investigation results */}
       {page === "results" &&
         progress &&
         progress.result &&
@@ -266,6 +424,7 @@ function App() {
           />
         )}
 
+      {/* Missing results scenario */}
       {page === "results" &&
         progress?.result &&
         !currentScenario && (

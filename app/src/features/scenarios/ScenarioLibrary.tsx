@@ -37,6 +37,7 @@ interface ScenarioLibraryProps {
   progress: SessionProgress | null;
   loading: boolean;
   starting: boolean;
+  pendingScenarioId: string | null;
   error: string | null;
 
   onStart: (scenarioId: string) => void;
@@ -394,6 +395,7 @@ export function ScenarioLibrary({
   progress,
   loading,
   starting,
+  pendingScenarioId,
   error,
   onStart,
   onResults,
@@ -419,7 +421,7 @@ export function ScenarioLibrary({
   );
 
   function selectScenario(scenarioId: string) {
-    if (starting) return;
+    if (starting || pendingScenarioId !== null) return;
 
     // Starting another investigation replaces the current
     // browser session's accessible result.
@@ -587,6 +589,17 @@ export function ScenarioLibrary({
               const isCompleted = completed && selected;
               const locked = active && !selected;
 
+              // Only the selected scenario displays verification
+              // or session creation status.
+              const awaitingVerification =
+                pendingScenarioId === scenario.id && !starting;
+
+              const isStarting =
+                pendingScenarioId === scenario.id && starting;
+
+              const interactionLocked =
+                starting || pendingScenarioId !== null;
+
               return (
                 <ScenarioCard
                   key={scenario.id}
@@ -655,7 +668,7 @@ export function ScenarioLibrary({
                     )}
 
                     <StartButton
-                      disabled={starting || locked}
+                      disabled={interactionLocked || locked}
                       $variant={
                         locked ? "secondary" : "primary"
                       }
@@ -663,8 +676,10 @@ export function ScenarioLibrary({
                         selectScenario(scenario.id)
                       }
                     >
-                      {starting ? (
+                      {isStarting ? (
                         <Spinner />
+                      ) : awaitingVerification ? (
+                        <ArrowRight size={15} />
                       ) : inProgress ? (
                         <ArrowRight size={15} />
                       ) : isCompleted ? (
@@ -673,20 +688,23 @@ export function ScenarioLibrary({
                         <Play size={15} />
                       )}
 
-                      {starting
-                        ? "Please wait..."
-                        : locked
-                          ? "Investigation locked"
-                          : inProgress
-                            ? "Resume investigation"
-                            : isCompleted
-                              ? "Investigate again"
-                              : "Start investigation"}
+                      {isStarting
+                        ? "Starting investigation..."
+                        : awaitingVerification
+                          ? "Awaiting verification"
+                          : locked
+                            ? "Investigation locked"
+                            : inProgress
+                              ? "Resume investigation"
+                              : isCompleted
+                                ? "Investigate again"
+                                : "Start investigation"}
                     </StartButton>
 
                     {isCompleted && (
                       <StartButton
                         $variant="secondary"
+                        disabled={interactionLocked}
                         onClick={onResults}
                       >
                         <ClipboardCheck size={15} />

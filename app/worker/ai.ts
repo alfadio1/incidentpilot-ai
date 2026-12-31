@@ -12,6 +12,8 @@ export const MAX_MESSAGE_LENGTH = 1000;
 
 export interface WorkerEnv {
   AI: Ai;
+  SESSION_SIGNING_SECRET: string;
+  TURNSTILE_SECRET_KEY: string;
 }
 
 export interface ChatMessage {
