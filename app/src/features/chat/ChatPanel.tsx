@@ -215,16 +215,20 @@ const Author = styled.span`
 `;
 
 const Bubble = styled.div<{ $user: boolean }>`
-  max-width: ${({ $user }) => $user ? "90%" : "100%"};
+  max-width: ${({ $user }) =>
+    $user ? "90%" : "100%"};
 
   padding: ${({ $user }) =>
-    $user ? "12px 14px" : "0"};
+    $user ? "12px 14px" : "14px 16px"};
+
+  background: ${({ theme, $user }) =>
+    $user
+      ? theme.colors.surfaceRaised
+      : theme.colors.background};
 
   color: ${({ theme }) => theme.colors.text};
 
-  background: ${({ theme, $user }) =>
-    $user ? theme.colors.accentMuted : "transparent"};
-
+  border: 1px solid ${({ theme }) => theme.colors.border};
   border-radius: ${({ theme }) => theme.radius.md};
 
   font-size: 13px;
@@ -453,8 +457,13 @@ export function ChatPanel({
           </MentorIcon>
 
           <div>
-            <SectionTitle>AI incident mentor</SectionTitle>
-            <Subtitle>Investigation assistance</Subtitle>
+            <SectionTitle>
+              AI incident mentor
+            </SectionTitle>
+
+            <Subtitle>
+              Investigation assistance
+            </Subtitle>
           </div>
         </HeaderTitle>
 
@@ -524,7 +533,9 @@ export function ChatPanel({
               <span>Sending</span>
             </MessageHeader>
 
-            <Bubble $user>{pendingMessage}</Bubble>
+            <Bubble $user>
+              {pendingMessage}
+            </Bubble>
           </Message>
         )}
 
@@ -540,6 +551,8 @@ export function ChatPanel({
         onSubmit={(event) => void submitMessage(event)}
       >
         <ChatInput
+          id="incident-mentor-message"
+          name="message"
           ref={inputRef}
           aria-label="Message the incident mentor"
           value={draft}
@@ -554,7 +567,9 @@ export function ChatPanel({
                   ? "Listening to your message..."
                   : "Ask about the incident..."
           }
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) =>
+            setDraft(event.target.value)
+          }
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
@@ -578,7 +593,9 @@ export function ChatPanel({
               disabled || listening || !draft.trim()
             }
           >
-            {sending ? <Spinner /> : <Send size={15} />}
+            {sending
+              ? <Spinner />
+              : <Send size={15} />}
 
             {sending ? "Sending" : "Send"}
           </Button>
@@ -586,8 +603,12 @@ export function ChatPanel({
 
         <VoiceSection>
           <VoiceControls
-            recognitionSupported={voice.recognitionSupported}
-            synthesisSupported={voice.synthesisSupported}
+            recognitionSupported={
+              voice.recognitionSupported
+            }
+            synthesisSupported={
+              voice.synthesisSupported
+            }
             listening={voice.listening}
             speaking={voice.speaking}
             disabled={disabled}
@@ -610,7 +631,6 @@ export function ChatPanel({
 
           <span>
             AI responses may be inaccurate.
-            Validate conclusions against the evidence.
           </span>
         </Disclaimer>
       </Composer>

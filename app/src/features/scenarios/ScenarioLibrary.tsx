@@ -195,6 +195,7 @@ const ScenarioIcon = styled.div`
 
   background: ${({ theme }) => theme.colors.accentMuted};
   color: ${({ theme }) => theme.colors.accent};
+
   border-radius: ${({ theme }) => theme.radius.lg};
 `;
 
@@ -290,7 +291,10 @@ const Notice = styled.div`
   padding: 14px;
 
   background: ${({ theme }) => theme.colors.infoBackground};
-  border: 1px solid ${({ theme }) => theme.colors.border};
+
+  border: 1px solid
+    ${({ theme }) => theme.colors.border};
+
   border-radius: ${({ theme }) => theme.radius.md};
 
   color: ${({ theme }) => theme.colors.textSecondary};
@@ -401,7 +405,8 @@ export function ScenarioLibrary({
   onResults,
   onRetry,
 }: ScenarioLibraryProps) {
-  const [difficulty, setDifficulty] = useState("all");
+  const [difficulty, setDifficulty] =
+    useState("all");
 
   const active =
     progress !== null &&
@@ -410,6 +415,9 @@ export function ScenarioLibrary({
   const completed =
     progress?.status === "completed";
 
+  const verificationPending =
+    pendingScenarioId !== null;
+
   const filteredScenarios = scenarios.filter(
     (scenario) =>
       difficulty === "all" ||
@@ -417,11 +425,18 @@ export function ScenarioLibrary({
   );
 
   const currentScenario = scenarios.find(
-    (scenario) => scenario.id === progress?.scenarioId,
+    (scenario) =>
+      scenario.id === progress?.scenarioId,
   );
 
   function selectScenario(scenarioId: string) {
-    if (starting || pendingScenarioId !== null) return;
+    if (
+      starting ||
+      loading ||
+      verificationPending
+    ) {
+      return;
+    }
 
     // Starting another investigation replaces the current
     // browser session's accessible result.
@@ -497,10 +512,13 @@ export function ScenarioLibrary({
               : "—"}
           </SummaryValue>
 
-          {completed && progress.result ? (
+          {completed && progress?.result ? (
             <div>
               <Button
                 $variant="ghost"
+                disabled={
+                  starting || verificationPending
+                }
                 onClick={onResults}
               >
                 View latest result
@@ -517,12 +535,18 @@ export function ScenarioLibrary({
 
       {error && (
         <ErrorContainer>
-          <ErrorNotice>{error}</ErrorNotice>
+          <ErrorNotice>
+            {error}
+          </ErrorNotice>
 
           <Button
             $variant="secondary"
             onClick={onRetry}
-            disabled={loading || starting}
+            disabled={
+              loading ||
+              starting ||
+              verificationPending
+            }
           >
             <RotateCcw size={14} />
             Refresh workspace
@@ -547,9 +571,13 @@ export function ScenarioLibrary({
 
       <section>
         <SectionHeading>
-          <SectionTitle>Incident library</SectionTitle>
+          <SectionTitle>
+            Incident library
+          </SectionTitle>
 
           <Filter
+            id="scenario-difficulty"
+            name="difficulty"
             aria-label="Filter scenarios by difficulty"
             value={difficulty}
             onChange={(event) =>
@@ -585,29 +613,34 @@ export function ScenarioLibrary({
               const selected =
                 progress?.scenarioId === scenario.id;
 
-              const inProgress = active && selected;
-              const isCompleted = completed && selected;
-              const locked = active && !selected;
+              const inProgress =
+                active && selected;
 
-              // Only the selected scenario displays verification
-              // or session creation status.
+              const isCompleted =
+                completed && selected;
+
+              const locked =
+                active && !selected;
+
               const awaitingVerification =
-                pendingScenarioId === scenario.id && !starting;
+                pendingScenarioId === scenario.id;
 
-              const isStarting =
-                pendingScenarioId === scenario.id && starting;
-
-              const interactionLocked =
-                starting || pendingScenarioId !== null;
+              const startingThisScenario =
+                starting && awaitingVerification;
 
               return (
                 <ScenarioCard
                   key={scenario.id}
-                  $selected={selected}
+                  $selected={
+                    selected || awaitingVerification
+                  }
                 >
                   <ScenarioTop>
                     <ScenarioIcon>
-                      <Icon size={22} strokeWidth={1.7} />
+                      <Icon
+                        size={22}
+                        strokeWidth={1.7}
+                      />
                     </ScenarioIcon>
 
                     <Badge
@@ -622,7 +655,9 @@ export function ScenarioLibrary({
                   </ScenarioTop>
 
                   <div>
-                    <Category>{scenario.category}</Category>
+                    <Category>
+                      {scenario.category}
+                    </Category>
 
                     <ScenarioTitle>
                       {scenario.title}
@@ -637,7 +672,10 @@ export function ScenarioLibrary({
                     <AlertTriangle size={15} />
 
                     <div>
-                      <AlertLabel>Incident alert</AlertLabel>
+                      <AlertLabel>
+                        Incident alert
+                      </AlertLabel>
+
                       {scenario.alert}
                     </div>
                   </Alert>
@@ -668,18 +706,24 @@ export function ScenarioLibrary({
                     )}
 
                     <StartButton
-                      disabled={interactionLocked || locked}
+                      disabled={
+                        starting ||
+                        locked ||
+                        verificationPending
+                      }
                       $variant={
-                        locked ? "secondary" : "primary"
+                        locked
+                          ? "secondary"
+                          : "primary"
                       }
                       onClick={() =>
                         selectScenario(scenario.id)
                       }
                     >
-                      {isStarting ? (
+                      {startingThisScenario ? (
                         <Spinner />
                       ) : awaitingVerification ? (
-                        <ArrowRight size={15} />
+                        <ShieldCheck size={15} />
                       ) : inProgress ? (
                         <ArrowRight size={15} />
                       ) : isCompleted ? (
@@ -688,7 +732,7 @@ export function ScenarioLibrary({
                         <Play size={15} />
                       )}
 
-                      {isStarting
+                      {startingThisScenario
                         ? "Starting investigation..."
                         : awaitingVerification
                           ? "Awaiting verification"
@@ -704,7 +748,10 @@ export function ScenarioLibrary({
                     {isCompleted && (
                       <StartButton
                         $variant="secondary"
-                        disabled={interactionLocked}
+                        disabled={
+                          starting ||
+                          verificationPending
+                        }
                         onClick={onResults}
                       >
                         <ClipboardCheck size={15} />

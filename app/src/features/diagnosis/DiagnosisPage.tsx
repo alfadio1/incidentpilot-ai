@@ -1,4 +1,8 @@
-import { useRef, useState, type FormEvent } from "react";
+import {
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
 import {
   ArrowLeft,
@@ -199,6 +203,7 @@ const Actions = styled.div`
   gap: 12px;
 
   padding-top: 18px;
+
   border-top: 1px solid
     ${({ theme }) => theme.colors.border};
 `;
@@ -243,9 +248,11 @@ export function DiagnosisPage({
 
   const [submitting, setSubmitting] = useState(false);
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] =
+    useState<string | null>(null);
 
-  const [stateUnknown, setStateUnknown] = useState(false);
+  const [stateUnknown, setStateUnknown] =
+    useState(false);
 
   const requestLock = useRef(false);
 
@@ -271,7 +278,8 @@ export function DiagnosisPage({
     setError(null);
 
     try {
-      const response = await incidentApi.getCurrentSession();
+      const response =
+        await incidentApi.getCurrentSession();
 
       onProgressChange(response.progress);
       setStateUnknown(false);
@@ -281,6 +289,7 @@ export function DiagnosisPage({
       }
     } catch {
       setStateUnknown(true);
+
       setError(
         "Unable to synchronize the investigation. Please retry.",
       );
@@ -301,10 +310,11 @@ export function DiagnosisPage({
     setError(null);
 
     try {
-      const response = await incidentApi.submitDiagnosis({
-        rootCause: rootCause.trim(),
-        mitigation: mitigation.trim(),
-      });
+      const response =
+        await incidentApi.submitDiagnosis({
+          rootCause: rootCause.trim(),
+          mitigation: mitigation.trim(),
+        });
 
       onComplete(response.progress);
     } catch (error) {
@@ -352,9 +362,14 @@ export function DiagnosisPage({
         <MutedText>{scenario.title}</MutedText>
       </div>
 
-      {error && <ErrorNotice>{error}</ErrorNotice>}
+      {error && (
+        <ErrorNotice>
+          {error}
+        </ErrorNotice>
+      )}
 
-      {(stateUnknown || progress.status === "evaluating") &&
+      {(stateUnknown ||
+        progress.status === "evaluating") &&
         !submitting && (
           <div>
             <Button
@@ -371,14 +386,18 @@ export function DiagnosisPage({
           <CardHeader>
             <HeaderTitle>
               <ClipboardCheck size={18} />
-              <SectionTitle>Incident report</SectionTitle>
+              <SectionTitle>
+                Incident report
+              </SectionTitle>
             </HeaderTitle>
 
             <MutedText>Final submission</MutedText>
           </CardHeader>
 
           <CardBody>
-            <Form onSubmit={(event) => void submit(event)}>
+            <Form
+              onSubmit={(event) => void submit(event)}
+            >
               <Field>
                 <Label htmlFor="root-cause">
                   01 — Root cause analysis
@@ -392,6 +411,7 @@ export function DiagnosisPage({
 
                 <DiagnosisInput
                   id="root-cause"
+                  name="rootCause"
                   value={rootCause}
                   maxLength={MAX_LENGTH}
                   required
@@ -420,6 +440,7 @@ export function DiagnosisPage({
 
                 <DiagnosisInput
                   id="mitigation"
+                  name="mitigation"
                   value={mitigation}
                   maxLength={MAX_LENGTH}
                   required
@@ -437,6 +458,7 @@ export function DiagnosisPage({
 
               <Notice>
                 <AlertTriangle size={16} />
+
                 <span>
                   A successful evaluation completes this
                   investigation. Your diagnosis cannot be
@@ -478,7 +500,9 @@ export function DiagnosisPage({
                     ? "Evaluating..."
                     : "Submit for evaluation"}
 
-                  {!submitting && <ArrowRight size={15} />}
+                  {!submitting && (
+                    <ArrowRight size={15} />
+                  )}
                 </Button>
               </Actions>
             </Form>
@@ -531,7 +555,9 @@ export function DiagnosisPage({
 
           <Card>
             <CardHeader>
-              <SectionTitle>Evaluation criteria</SectionTitle>
+              <SectionTitle>
+                Evaluation criteria
+              </SectionTitle>
             </CardHeader>
 
             <CardBody>

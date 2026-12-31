@@ -26,11 +26,8 @@ import {
 } from "./components/security/TurnstileChallenge";
 
 import { ScenarioLibrary } from "./features/scenarios/ScenarioLibrary";
-
 import { InvestigationPage } from "./features/investigation/InvestigationPage";
-
 import { DiagnosisPage } from "./features/diagnosis/DiagnosisPage";
-
 import { ResultsPage } from "./features/results/ResultsPage";
 
 import {
@@ -43,7 +40,167 @@ import type {
   SessionProgress,
 } from "./types/incident";
 
-// Human verification card and layout.
+const NAVIGATION_STORAGE_KEY =
+  "incidentpilot:workspace-navigation:v1";
+
+interface SavedNavigation {
+  page: WorkspacePage;
+  diagnosisOpen: boolean;
+  investigationKey: string | null;
+}
+
+// Identify the current investigation without exposing its session token.
+function getInvestigationKey(
+  progress: SessionProgress | null,
+): string | null {
+  return progress
+    ? `${progress.scenarioId}-${progress.startedAt}`
+    : null;
+}
+
+// Read the last workspace page selected in this browser tab.
+function readNavigation(): SavedNavigation | null {
+  try {
+    const raw = sessionStorage.getItem(
+      NAVIGATION_STORAGE_KEY,
+    );
+
+    if (!raw) return null;
+
+    const value: unknown = JSON.parse(raw);
+
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("page" in value) ||
+      !("diagnosisOpen" in value) ||
+      !("investigationKey" in value)
+    ) {
+      return null;
+    }
+
+    if (
+      value.page !== "scenarios" &&
+      value.page !== "investigation" &&
+      value.page !== "results"
+    ) {
+      return null;
+    }
+
+    if (
+      typeof value.diagnosisOpen !== "boolean" ||
+      (
+        value.investigationKey !== null &&
+        typeof value.investigationKey !== "string"
+      )
+    ) {
+      return null;
+    }
+
+    return {
+      page: value.page,
+      diagnosisOpen: value.diagnosisOpen,
+      investigationKey: value.investigationKey,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Persist navigation preferences only, never investigation content.
+function saveNavigation(
+  page: WorkspacePage,
+  diagnosisOpen: boolean,
+  progress: SessionProgress | null,
+): void {
+  try {
+    const navigation: SavedNavigation = {
+      page,
+      diagnosisOpen,
+      investigationKey: getInvestigationKey(progress),
+    };
+
+    sessionStorage.setItem(
+      NAVIGATION_STORAGE_KEY,
+      JSON.stringify(navigation),
+    );
+  } catch {
+    // Navigation remains functional if browser storage is unavailable.
+  }
+}
+
+// Restore a valid workspace page using authoritative backend state.
+function resolveNavigation(
+  progress: SessionProgress | null,
+): {
+  page: WorkspacePage;
+  diagnosisOpen: boolean;
+} {
+  if (!progress) {
+    return {
+      page: "scenarios",
+      diagnosisOpen: false,
+    };
+  }
+
+  const saved = readNavigation();
+
+  if (
+    saved &&
+    saved.investigationKey === getInvestigationKey(progress)
+  ) {
+    if (saved.page === "scenarios") {
+      return {
+        page: "scenarios",
+        diagnosisOpen: false,
+      };
+    }
+
+    if (
+      saved.page === "results" &&
+      progress.status === "completed" &&
+      progress.result
+    ) {
+      return {
+        page: "results",
+        diagnosisOpen: false,
+      };
+    }
+
+    if (saved.page === "investigation") {
+      return {
+        page: "investigation",
+        diagnosisOpen:
+          progress.status !== "completed" &&
+          (
+            saved.diagnosisOpen ||
+            progress.status === "evaluating"
+          ),
+      };
+    }
+  }
+
+  if (
+    progress.status === "completed" &&
+    progress.result
+  ) {
+    return {
+      page: "results",
+      diagnosisOpen: false,
+    };
+  }
+
+  return {
+    page: "investigation",
+    diagnosisOpen:
+      progress.status !== "completed" &&
+      (
+        progress.diagnosis != null ||
+        progress.status === "evaluating"
+      ),
+  };
+}
+
 const VerificationCard = styled(Card)`
   max-width: 520px;
   margin: 0 auto
@@ -84,7 +241,6 @@ function App() {
 
   const startLock = useRef(false);
 
-  // Human verification state.
   const [pendingScenarioId, setPendingScenarioId] =
     useState<string | null>(null);
 
@@ -94,7 +250,26 @@ function App() {
   const [verificationAttempt, setVerificationAttempt] =
     useState(0);
 
-  // Restore the current browser session.
+  // Update the current workspace and persist its navigation state.
+  const setWorkspaceView = useCallback(
+    (
+      nextPage: WorkspacePage,
+      openDiagnosis: boolean,
+      currentProgress: SessionProgress | null,
+    ) => {
+      setPage(nextPage);
+      setDiagnosisOpen(openDiagnosis);
+
+      saveNavigation(
+        nextPage,
+        openDiagnosis,
+        currentProgress,
+      );
+    },
+    [],
+  );
+
+  // Restore the current browser session and selected workspace page.
   const bootstrap = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -108,8 +283,10 @@ function App() {
             (error: unknown) => {
               if (
                 error instanceof ApiError &&
-                (error.status === 401 ||
-                  error.status === 404)
+                (
+                  error.status === 401 ||
+                  error.status === 404
+                )
               ) {
                 return null;
               }
@@ -126,23 +303,14 @@ function App() {
 
       setProgress(restoredProgress);
 
-      if (!restoredProgress) {
-        setPage("scenarios");
-        setDiagnosisOpen(false);
-        return;
-      }
+      const navigation =
+        resolveNavigation(restoredProgress);
 
-      if (restoredProgress.status === "completed") {
-        setPage("results");
-        setDiagnosisOpen(false);
-      } else {
-        setPage("investigation");
-
-        setDiagnosisOpen(
-          restoredProgress.diagnosis !== null ||
-            restoredProgress.status === "evaluating",
-        );
-      }
+      setWorkspaceView(
+        navigation.page,
+        navigation.diagnosisOpen,
+        restoredProgress,
+      );
     } catch (error) {
       setError(
         error instanceof Error
@@ -152,18 +320,15 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setWorkspaceView]);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
-  // Resume an active investigation or initiate
-  // human verification for a new investigation.
-  function selectInvestigation(
-    scenarioId: string,
-  ) {
-    if (startLock.current) return;
+  // Resume an active investigation or request human verification.
+  function selectInvestigation(scenarioId: string) {
+    if (startLock.current || loading) return;
 
     if (
       progress &&
@@ -176,12 +341,15 @@ function App() {
         return;
       }
 
-      setDiagnosisOpen(
+      setError(null);
+
+      setWorkspaceView(
+        "investigation",
         progress.status === "evaluating" ||
-          progress.diagnosis !== null,
+          progress.diagnosis != null,
+        progress,
       );
 
-      setPage("investigation");
       return;
     }
 
@@ -194,8 +362,7 @@ function App() {
     );
   }
 
-  // Create a new investigation after successful
-  // Turnstile human verification.
+  // Create an investigation after successful Turnstile verification.
   async function startInvestigation() {
     if (
       startLock.current ||
@@ -218,15 +385,16 @@ function App() {
         );
 
       setProgress(response.progress);
-      setDiagnosisOpen(false);
 
       setPendingScenarioId(null);
       setTurnstileToken(null);
 
-      setPage(
+      setWorkspaceView(
         response.progress.status === "completed"
           ? "results"
           : "investigation",
+        false,
+        response.progress,
       );
     } catch (error) {
       setError(
@@ -236,7 +404,6 @@ function App() {
       );
 
       // Turnstile tokens are single-use.
-      // Generate a fresh challenge after failure.
       setTurnstileToken(null);
 
       setVerificationAttempt(
@@ -248,7 +415,6 @@ function App() {
     }
   }
 
-  // Cancel pending human verification.
   function cancelVerification() {
     if (startLock.current) return;
 
@@ -257,15 +423,39 @@ function App() {
     setError(null);
   }
 
-  // Navigate between workspace pages.
+  // Prevent navigation to pages without the required backend state.
   function navigate(nextPage: WorkspacePage) {
-    if (startLock.current || starting) return;
+    if (
+      startLock.current ||
+      starting ||
+      loading
+    ) {
+      return;
+    }
+
+    if (
+      nextPage === "investigation" &&
+      !progress
+    ) {
+      return;
+    }
+
+    if (
+      nextPage === "results" &&
+      !progress?.result
+    ) {
+      return;
+    }
 
     setPendingScenarioId(null);
     setTurnstileToken(null);
+    setError(null);
 
-    setDiagnosisOpen(false);
-    setPage(nextPage);
+    setWorkspaceView(
+      nextPage,
+      false,
+      progress,
+    );
   }
 
   // Display the authoritative backend evaluation.
@@ -273,21 +463,26 @@ function App() {
     completedProgress: SessionProgress,
   ) {
     setProgress(completedProgress);
-    setDiagnosisOpen(false);
-    setPage("results");
+
+    setWorkspaceView(
+      "results",
+      false,
+      completedProgress,
+    );
   }
 
   const currentScenario = scenarios.find(
-    (scenario) => scenario.id === progress?.scenarioId,
+    (scenario) =>
+      scenario.id === progress?.scenarioId,
   );
 
   const pendingScenario = scenarios.find(
-    (scenario) => scenario.id === pendingScenarioId,
+    (scenario) =>
+      scenario.id === pendingScenarioId,
   );
 
-  const investigationKey = progress
-    ? `${progress.scenarioId}-${progress.startedAt}`
-    : "";
+  const investigationKey =
+    getInvestigationKey(progress) ?? "";
 
   return (
     <AppShell
@@ -371,7 +566,7 @@ function App() {
         </>
       )}
 
-      {/* Active investigation workspace */}
+      {/* Active or completed investigation workspace */}
       {page === "investigation" &&
         progress &&
         currentScenario &&
@@ -381,7 +576,13 @@ function App() {
             scenario={currentScenario}
             progress={progress}
             onProgressChange={setProgress}
-            onDiagnosis={() => setDiagnosisOpen(true)}
+            onDiagnosis={() =>
+              setWorkspaceView(
+                "investigation",
+                true,
+                progress,
+              )
+            }
             onResults={() => navigate("results")}
           />
         )}
@@ -395,7 +596,13 @@ function App() {
             key={investigationKey}
             scenario={currentScenario}
             progress={progress}
-            onBack={() => setDiagnosisOpen(false)}
+            onBack={() =>
+              setWorkspaceView(
+                "investigation",
+                false,
+                progress,
+              )
+            }
             onProgressChange={setProgress}
             onComplete={completeInvestigation}
           />
